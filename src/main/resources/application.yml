@@ -1,0 +1,54 @@
+server:
+  port: ${SERVER_PORT:8080}
+
+spring:
+  application:
+    name: java-event-listener
+
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/event_listener}
+    username: ${DB_USERNAME:postgres}
+    password: ${DB_PASSWORD:postgres}
+    hikari:
+      maximum-pool-size: ${DB_POOL_SIZE:10}
+
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+    properties:
+      hibernate:
+        format_sql: false
+        jdbc:
+          time_zone: UTC
+
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+    baseline-on-migrate: true
+
+ethereum:
+  # wss:// endpoint used for the live eth_subscribe("logs", ...) push subscription
+  ws-url: ${ETHEREUM_WS_URL:}
+  # https:// RPC endpoint used for eth_getLogs / eth_blockNumber (sync, backfill, and gap-fill)
+  rpc-url: ${ETHEREUM_RPC_URL:}
+  # ERC-20 contract address to track. Comma-separate for multiple contracts.
+  contract-addresses: ${ERC20_CONTRACT_ADDRESS:}
+  # Block to start historical sync from when no checkpoint is stored yet. Ignored once a checkpoint exists.
+  start-block: ${ETHEREUM_START_BLOCK:}
+  listener:
+    enabled: ${ETHEREUM_LISTENER_ENABLED:true}
+    reconnect:
+      initial-delay-ms: ${ETHEREUM_RECONNECT_INITIAL_DELAY_MS:2000}
+      max-delay-ms: ${ETHEREUM_RECONNECT_MAX_DELAY_MS:60000}
+      multiplier: ${ETHEREUM_RECONNECT_MULTIPLIER:2.0}
+  backfill:
+    max-block-range: ${ETHEREUM_BACKFILL_MAX_RANGE:5000}
+  sync:
+    # Block span processed per eth_getLogs call during the startup historical catch-up and gap-fill.
+    batch-size: ${ETHEREUM_SYNC_BATCH_SIZE:99}
+
+logging:
+  level:
+    com.indexnine.eventlistener: INFO
+    org.web3j: WARN
