@@ -2,7 +2,6 @@ package com.indexnine.eventlistener.service;
 
 import com.indexnine.eventlistener.model.Erc20Event;
 import com.indexnine.eventlistener.model.EventSource;
-import com.indexnine.eventlistener.model.EventType;
 import com.indexnine.eventlistener.repository.Erc20EventRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Pageable;
@@ -16,7 +15,7 @@ public class Erc20EventQueryService {
     private final Erc20EventRepository repository;
 
     public org.springframework.data.domain.Page<Erc20Event> search(
-            EventType eventType,
+            String eventType,
             EventSource source,
             String contractAddress,
             String fromAddress,

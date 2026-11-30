@@ -1,9 +1,9 @@
 # java-event-listener
 
 Java 17 / Spring Boot 3 service that tracks ERC-20 `Transfer` and `Approval`
-events over a live WebSocket subscription, persists them to Postgres, and
-exposes REST APIs to query stored events and to backfill missed ranges via
-RPC (`eth_getLogs`).
+events over a live WebSocket subscription or periodic RPC polling, persists
+them to Postgres, and exposes REST APIs to query stored events and to backfill
+missed ranges via RPC (`eth_getLogs`).
 
 > **A note on how the WebSocket path got here:** this went through two
 > earlier designs before landing here. First, a filter-based subscription
@@ -28,6 +28,9 @@ RPC (`eth_getLogs`).
   `eth_subscribe("logs", ...)` push subscription for the configured
   contract(s); the node pushes matching logs over the socket as they happen,
   with no polling and no server-side filter state involved.
+- **Configurable live strategy** — select `WEBSOCKET` (default) or `POLLING`
+  with `ETHEREUM_LISTENER_STRATEGY`. Polling uses `eth_getLogs` on the HTTP
+  RPC endpoint at the configured `ETHEREUM_POLLING_INTERVAL_MS`.
 - **Auto-reconnect + gap-fill** — any connection or subscription failure
   reconnects with exponential backoff (`ethereum.listener.reconnect.*`).
   Since a push subscription only covers logs from the moment it's
@@ -50,28 +53,30 @@ RPC (`eth_getLogs`).
 - Java 17
 - Maven 3.9+
 - PostgreSQL 13+
-- An Ethereum RPC provider with both a WebSocket endpoint (`wss://...`) for
-  the live subscription and an HTTP endpoint (`https://...`) for
-  `eth_getLogs`/`eth_blockNumber` — e.g. Alchemy, Infura, QuickNode,
-  publicnode.com, or your own node.
+- An Ethereum RPC provider with an HTTP endpoint (`https://...`) for
+  `eth_getLogs`/`eth_blockNumber` and, when using `WEBSOCKET`, a WebSocket
+  endpoint (`wss://...`) for the live subscription — e.g. Alchemy, Infura,
+  QuickNode, publicnode.com, or your own node.
 
 ## Configuration (environment variables)
 
 | Variable | Required | Description |
 |---|---|---|
-| `ETHEREUM_WS_URL` | yes (for live events) | WebSocket RPC URL used for the `eth_subscribe` push subscription, e.g. `wss://eth-mainnet.g.alchemy.com/v2/<key>` |
-| `ETHEREUM_RPC_URL` | yes | HTTP RPC URL used for `eth_getLogs`/`eth_blockNumber` (sync, backfill, gap-fill), e.g. `https://eth-mainnet.g.alchemy.com/v2/<key>` |
+| `ETHEREUM_WS_URL` | for `WEBSOCKET` | WebSocket RPC URL used for the `eth_subscribe` push subscription, e.g. `wss://eth-mainnet.g.alchemy.com/v2/<key>` |
+| `ETHEREUM_RPC_URL` | yes | HTTP RPC URL used for `eth_getLogs`/`eth_blockNumber` (sync, backfill, gap-fill, and polling), e.g. `https://eth-mainnet.g.alchemy.com/v2/<key>` |
 | `ERC20_CONTRACT_ADDRESS` | yes | ERC-20 contract address to track. Comma-separate for multiple contracts. |
 | `DB_URL` | yes | JDBC URL, e.g. `jdbc:postgresql://localhost:5432/event_listener` |
 | `DB_USERNAME` | yes | Postgres username |
 | `DB_PASSWORD` | yes | Postgres password |
 | `SERVER_PORT` | no | HTTP port (default `8080`) |
-| `ETHEREUM_LISTENER_ENABLED` | no | Set `false` to disable the startup sync and the live subscription (backfill/GET APIs still work). Default `true`. |
+| `ETHEREUM_LISTENER_ENABLED` | no | Set `false` to disable the startup sync and live listener (backfill/GET APIs still work). Default `true`. |
+| `ETHEREUM_LISTENER_STRATEGY` | no | Live event strategy: `WEBSOCKET` (default) or `POLLING`. |
+| `ETHEREUM_POLLING_INTERVAL_MS` | no | Delay between live RPC polling cycles when strategy is `POLLING` (default `5000`). |
 | `ETHEREUM_RECONNECT_INITIAL_DELAY_MS` | no | Initial WebSocket reconnect delay (default `2000`) |
 | `ETHEREUM_RECONNECT_MAX_DELAY_MS` | no | Max WebSocket reconnect delay (default `60000`) |
 | `ETHEREUM_RECONNECT_MULTIPLIER` | no | Backoff multiplier (default `2.0`) |
 | `ETHEREUM_BACKFILL_MAX_RANGE` | no | Max blocks fetched per `eth_getLogs` call before chunking, for the `POST /backfill` API (default `5000`) |
-| `ETHEREUM_START_BLOCK` | no | Block to start the startup historical sync from **on a first run only** (no effect once a checkpoint is stored — see below). If unset and no checkpoint exists, sync is skipped and the live subscription starts from whatever is current when it connects. |
+| `ETHEREUM_START_BLOCK` | no | Block to start the startup historical sync from **on a first run only** (no effect once a checkpoint is stored — see below). If unset and no checkpoint exists, sync is skipped and the live listener starts from the current chain head. |
 | `ETHEREUM_SYNC_BATCH_SIZE` | no | Blocks fetched per `eth_getLogs` call during the startup historical sync and gap-fill (default `99`) |
 
 Create the database first: `CREATE DATABASE event_listener;` — the schema
@@ -82,9 +87,10 @@ itself is created automatically by Flyway on startup
 ### Event source tracking + logging
 
 Every stored event has a `source` column recording how it was discovered:
-`WEBSOCKET` (pushed live), `LIVE_POLL` (an RPC gap-fill around a WS
-connect/reconnect), `STARTUP_SYNC`, or `BACKFILL`. It's returned in the
-`GET /api/v1/events` response and filterable via `?source=WEBSOCKET`.
+`WEBSOCKET` (pushed live), `LIVE_POLL` (periodic RPC polling or an RPC
+gap-fill around a WebSocket connect/reconnect), `STARTUP_SYNC`, or `BACKFILL`.
+It's returned in the `GET /api/v1/events` response and filterable via
+`?source=WEBSOCKET`.
 
 Whenever a *new* event is saved (i.e. not a duplicate of one already in the
 DB), it's logged at INFO with full details, e.g.:
@@ -93,7 +99,7 @@ DB), it's logged at INFO with full details, e.g.:
 New TRANSFER event via WEBSOCKET: contract=0x... from=0x... to=0x... value=1000000 block=18950000 tx=0x... logIndex=3
 ```
 
-### How the startup sync + checkpoint + live subscription work together
+### How the startup sync + checkpoint + live listener work together
 
 1. On boot, the app reads `sync_checkpoint` for the last block it fully
    processed. If present, it resumes from `last_processed_block + 1`.
@@ -104,16 +110,20 @@ New TRANSFER event via WEBSOCKET: contract=0x... from=0x... to=0x... value=10000
    batches via `eth_getLogs`, saving new events and advancing the checkpoint
    after every batch (so a crash mid-sync resumes near where it left off,
    not from scratch).
-4. Once caught up, the live WebSocket subscription opens. Immediately after
-   it's confirmed active, a gap-fill catch-up runs for
+4. Once caught up, the configured live strategy starts. In `WEBSOCKET` mode,
+   the subscription opens and, immediately after it's confirmed active, a
+   gap-fill catch-up runs for
    `[checkpoint+1, currentLatest]` to close whatever small window exists
    between the sync finishing and the subscription actually going live —
    any overlap with events the subscription itself delivers is harmless
    (de-duplicated by the unique constraint).
-5. From then on, matching logs are pushed over the socket as they occur.
-   If the connection drops, it reconnects with exponential backoff and runs
-   another gap-fill catch-up as step 4 describes, so a reconnect never loses
-   events in between.
+5. In `POLLING` mode, the listener repeatedly fetches blocks after the
+   checkpoint using `eth_getLogs` at the configured polling interval. If there
+   is no checkpoint or start block on the first run, it records the current
+   chain head as the baseline and begins polling from the next block.
+6. In `WEBSOCKET` mode, matching logs are pushed over the socket as they
+   occur. If the connection drops, it reconnects with exponential backoff and
+   runs another gap-fill catch-up as step 4 describes.
 
 ## Running
 
@@ -212,15 +222,33 @@ Response:
 
 ## Design notes
 
+- `src/main/resources/artifacts/ERC20.json` is the source of truth for the
+  ERC-20 ABI. `mvn compile` (or `mvn test` / `mvn package`) runs Web3j 4.12.3
+  code generation and compiles the wrapper in
+  `target/generated-sources/web3j`. No Solidity compiler is needed; the
+  nonexistent `src/main/solidity-none` input is intentional.
+- The generated `ERC20` wrapper decodes Transfer and Approval logs.
+  `Erc20EventMapper` maps its typed responses to the existing ERC-20 model.
+  The same mapping supplies topics for both WebSocket
+  and RPC filters, so there are no separate handwritten ABI definitions or
+  topic hashes. Approval's owner/spender map to fromAddress/toAddress.
+  Event types are strings derived from ABI event names, uppercased for
+  compatibility with existing stored rows and API responses; no separate
+  event-type enum is maintained. The `eventType` query parameter uses these
+  exact strings; an unknown name returns no matching events.
+  Malformed known events fail explicitly instead of storing a zero value.
+  ABI changes require rebuilding; arbitrary event storage is not supported
+  by the ERC-20-specific schema.
 - `Erc20EventSyncOrchestrator` runs once on `ApplicationReadyEvent`, on a
   background thread (so the HTTP API is available immediately even during a
   long catch-up). It drives the historical sync via `Erc20CatchUpService`,
-  then calls `Erc20EventListenerService.start()`.
+  then calls `Erc20EventListenerService.start()` to launch the configured strategy.
 - `Erc20EventListenerService` opens a native `eth_subscribe("logs", ...)`
   WebSocket subscription (`WebSocketService.subscribe(...)` directly, not
   web3j's filter-based `ethLogFlowable`) — the node pushes matching logs
   over the open socket as they occur, with no `eth_newFilter` state on the
-  server to silently expire. On any connection/subscription failure it
+  server to silently expire. With the default `WEBSOCKET` strategy, on any
+  connection/subscription failure it
   reconnects with exponential backoff (`ethereum.listener.reconnect.*`,
   capped at `max-delay-ms`), and after every successful (re)connect it runs
   `Erc20CatchUpService` once more as a gap-fill, since a push subscription
@@ -241,10 +269,10 @@ Response:
 - `EthLogFetcher` wraps `eth_getLogs` and `eth_blockNumber` with the same
   retry/backoff pattern for transient RPC failures (timeouts, rate limits).
 - The live subscription, the startup sync, gap-fills, and the backfill path
-  all share the same decoder (`Erc20EventDecoder`) and the same persistence
+  all share the generated wrapper via `Erc20EventMapper` and the same persistence
   path, so an event is represented identically regardless of how it was
   discovered. The push notification's log shape
   (`org.web3j.protocol.websocket.events.Log`) differs from the one
   `eth_getLogs` returns (`org.web3j.protocol.core.methods.response.Log`), so
   `Erc20EventListenerService` adapts it before handing it to the shared
-  decoder.
+  mapper.

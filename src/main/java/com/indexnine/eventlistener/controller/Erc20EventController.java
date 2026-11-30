@@ -5,7 +5,6 @@ import com.indexnine.eventlistener.dto.BackfillResponse;
 import com.indexnine.eventlistener.dto.EventResponse;
 import com.indexnine.eventlistener.dto.PageResponse;
 import com.indexnine.eventlistener.model.EventSource;
-import com.indexnine.eventlistener.model.EventType;
 import com.indexnine.eventlistener.service.Erc20EventBackfillService;
 import com.indexnine.eventlistener.service.Erc20EventQueryService;
 import jakarta.validation.Valid;
@@ -31,7 +30,7 @@ public class Erc20EventController {
 
     @GetMapping
     public PageResponse<EventResponse> listEvents(
-            @RequestParam(required = false) EventType eventType,
+            @RequestParam(required = false) String eventType,
             @RequestParam(required = false) EventSource source,
             @RequestParam(required = false) String contractAddress,
             @RequestParam(required = false) String fromAddress,
