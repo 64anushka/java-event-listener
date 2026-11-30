@@ -12,16 +12,15 @@ import org.springframework.stereotype.Service;
 import java.util.List;
 
 /**
- * Backfills historical ERC-20 Transfer/Approval events for a block range via
- * {@code eth_getLogs}, skipping anything already persisted.
+ * Dispatches all historical contract logs for a block range via {@code eth_getLogs}.
  */
 @Service
 @RequiredArgsConstructor
 @Slf4j
-public class Erc20EventBackfillService {
+public class EventBackfillService {
 
     private final EthereumProperties properties;
-    private final Erc20LogBatchProcessor batchProcessor;
+    private final LogBatchProcessor batchProcessor;
 
     public BackfillResponse backfill(BackfillRequest request) {
         long fromBlock = request.getFromBlock();
@@ -37,7 +36,7 @@ public class Erc20EventBackfillService {
 
         if (addresses.isEmpty()) {
             throw new InvalidBlockRangeException(
-                    "No contract address provided and ERC20_CONTRACT_ADDRESS is not configured");
+                    "No contract address provided and ethereum.contract-addresses is not configured");
         }
 
         long maxRange = properties.getBackfill().getMaxBlockRange();
@@ -50,7 +49,7 @@ public class Erc20EventBackfillService {
             long chunkEnd = Math.min(chunkStart + maxRange - 1, toBlock);
 
             log.info("Fetching logs for blocks [{}, {}] across {} contract(s)", chunkStart, chunkEnd, addresses.size());
-            Erc20LogBatchProcessor.Result result =
+            LogBatchProcessor.Result result =
                     batchProcessor.process(addresses, chunkStart, chunkEnd, EventSource.BACKFILL);
 
             logsFetched += result.logsFetched();

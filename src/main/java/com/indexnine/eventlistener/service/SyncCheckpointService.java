@@ -18,6 +18,7 @@ import java.util.Optional;
 @RequiredArgsConstructor
 public class SyncCheckpointService {
 
+    // Keep the existing key so upgrading does not discard the stored checkpoint.
     private static final String KEY = "erc20-listener";
 
     private final SyncCheckpointRepository repository;

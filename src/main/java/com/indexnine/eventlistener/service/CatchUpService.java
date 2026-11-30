@@ -14,18 +14,18 @@ import java.util.Optional;
  * block, when there's no checkpoint yet) to the current chain head, in
  * {@code ethereum.sync.batch-size} block batches via {@code eth_getLogs}.
  *
- * <p>Shared by {@link Erc20EventSyncOrchestrator} (the one-time startup
- * catch-up) and {@link Erc20EventListenerService} (live polling or WebSocket
+ * <p>Shared by {@link EventSyncOrchestrator} (the one-time startup
+ * catch-up) and {@link ContractEventListenerService} (live polling or WebSocket
  * gap-fill), so a backlog is handled identically however it's discovered.
  */
 @Service
 @RequiredArgsConstructor
 @Slf4j
-public class Erc20CatchUpService {
+public class CatchUpService {
 
     private final EthereumProperties properties;
     private final EthLogFetcher logFetcher;
-    private final Erc20LogBatchProcessor batchProcessor;
+    private final LogBatchProcessor batchProcessor;
     private final SyncCheckpointService checkpointService;
 
     /**
@@ -71,19 +71,19 @@ public class Erc20CatchUpService {
             latest = logFetcher.fetchLatestBlockNumber();
             if (cursor > latest) {
                 if (totalLogs > 0) {
-                    log.info("[{}] Caught up to block {} ({} log(s) fetched, {} new event(s) saved)",
+                    log.info("[{}] Caught up to block {} ({} log(s) fetched, {} event(s) handled)",
                             source, latest, totalLogs, totalSaved);
                 }
                 return Optional.of(latest);
             }
 
             long batchEnd = Math.min(cursor + batchSize - 1, latest);
-            Erc20LogBatchProcessor.Result result = batchProcessor.process(addresses, cursor, batchEnd, source);
+            LogBatchProcessor.Result result = batchProcessor.process(addresses, cursor, batchEnd, source);
             totalSaved += result.eventsSaved();
             totalLogs += result.logsFetched();
             checkpointService.advance(batchEnd);
 
-            log.info("[{}] Synced blocks [{}, {}]: {} log(s), {} new event(s)",
+            log.info("[{}] Synced blocks [{}, {}]: {} log(s), {} event(s) handled",
                     source, cursor, batchEnd, result.logsFetched(), result.eventsSaved());
             cursor = batchEnd + 1;
         }

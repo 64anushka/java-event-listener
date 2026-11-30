@@ -32,8 +32,8 @@ ethereum:
   ws-url: ${ETHEREUM_WS_URL:}
   # https:// RPC endpoint used for eth_getLogs / eth_blockNumber (sync, backfill, and gap-fill)
   rpc-url: ${ETHEREUM_RPC_URL:}
-  # ERC-20 contract address to track. Comma-separate for multiple contracts.
-  contract-addresses: ${ERC20_CONTRACT_ADDRESS:}
+  # Contract addresses to track. ERC20_CONTRACT_ADDRESS remains a legacy fallback.
+  contract-addresses: ${ETHEREUM_CONTRACT_ADDRESSES:${ERC20_CONTRACT_ADDRESS:}}
   # Block to start historical sync from when no checkpoint is stored yet. Ignored once a checkpoint exists.
   start-block: ${ETHEREUM_START_BLOCK:}
   listener:

@@ -1,4 +1,4 @@
-package com.indexnine.eventlistener.service;
+package com.indexnine.eventlistener.handler.erc20;
 
 import com.indexnine.eventlistener.model.Erc20Event;
 import com.indexnine.eventlistener.repository.Erc20EventRepository;

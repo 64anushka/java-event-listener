@@ -1,9 +1,10 @@
 # java-event-listener
 
-Java 17 / Spring Boot 3 service that tracks ERC-20 `Transfer` and `Approval`
-events over a live WebSocket subscription or periodic RPC polling, persists
-them to Postgres, and exposes REST APIs to query stored events and to backfill
-missed ranges via RPC (`eth_getLogs`).
+Java 21 / Spring Boot 3 service and library that receives **all logs** emitted
+by configured EVM contract addresses over WebSocket or RPC polling, then
+dispatches them to pluggable handlers. The built-in ERC-20 handler decodes
+`Transfer` and `Approval`, persists them to Postgres, and exposes a query API.
+Startup sync, gap-fill and manual backfill use the same handlers.
 
 > **A note on how the WebSocket path got here:** this went through two
 > earlier designs before landing here. First, a filter-based subscription
@@ -20,6 +21,10 @@ missed ranges via RPC (`eth_getLogs`).
 
 ## Features
 
+- **Extensible log handling** — no topic filters on WebSocket or RPC requests.
+  Every matching `LogEventHandler` Spring bean receives the raw log and its
+  source. Applications using this project as a dependency can supply handlers
+  without modifying the listener.
 - **Startup historical sync** — on boot, catches up from the last processed
   block (persisted in `sync_checkpoint`), or `ETHEREUM_START_BLOCK` on a first
   run, up to the current chain head, fetching `eth_getLogs` in batches of
@@ -50,7 +55,7 @@ missed ranges via RPC (`eth_getLogs`).
 
 ## Requirements
 
-- Java 17
+- Java 21
 - Maven 3.9+
 - PostgreSQL 13+
 - An Ethereum RPC provider with an HTTP endpoint (`https://...`) for
@@ -64,7 +69,8 @@ missed ranges via RPC (`eth_getLogs`).
 |---|---|---|
 | `ETHEREUM_WS_URL` | for `WEBSOCKET` | WebSocket RPC URL used for the `eth_subscribe` push subscription, e.g. `wss://eth-mainnet.g.alchemy.com/v2/<key>` |
 | `ETHEREUM_RPC_URL` | yes | HTTP RPC URL used for `eth_getLogs`/`eth_blockNumber` (sync, backfill, gap-fill, and polling), e.g. `https://eth-mainnet.g.alchemy.com/v2/<key>` |
-| `ERC20_CONTRACT_ADDRESS` | yes | ERC-20 contract address to track. Comma-separate for multiple contracts. |
+| `ETHEREUM_CONTRACT_ADDRESSES` | yes | Contract addresses to track, comma-separated. All their logs are fetched, regardless of event signature. |
+| `ERC20_CONTRACT_ADDRESS` | no | Legacy fallback when `ETHEREUM_CONTRACT_ADDRESSES` is unset. |
 | `DB_URL` | yes | JDBC URL, e.g. `jdbc:postgresql://localhost:5432/event_listener` |
 | `DB_USERNAME` | yes | Postgres username |
 | `DB_PASSWORD` | yes | Postgres password |
@@ -133,7 +139,7 @@ $env:DB_USERNAME = "postgres"
 $env:DB_PASSWORD = "password"
 $env:ETHEREUM_WS_URL = "wss://ethereum-sepolia-rpc.publicnode.com"
 $env:ETHEREUM_RPC_URL = "https://ethereum-sepolia-rpc.publicnode.com"
-$env:ERC20_CONTRACT_ADDRESS = "0x035ffC478e29d75f4e3bBe0907a8290139EB4F8A"   # example: USDT
+$env:ETHEREUM_CONTRACT_ADDRESSES = "0x035ffC478e29d75f4e3bBe0907a8290139EB4F8A"
 $env:ETHEREUM_START_BLOCK = 12124665
 
 mvn spring-boot:run
@@ -143,14 +149,105 @@ or build and run the jar:
 
 ```bash
 mvn -DskipTests package
-java -jar target/java-event-listener-0.1.0.jar
+java -jar target/java-event-listener-0.1.0-exec.jar
 ```
+
+The unclassified `java-event-listener-0.1.0.jar` is the regular dependency JAR;
+the `exec` classifier contains the standalone Spring Boot application.
+
+## Adding handlers / using the library
+
+Implement `com.indexnine.eventlistener.handler.LogEventHandler` and register it
+as a Spring bean (`@Component` in your application's component scan or `@Bean`):
+
+```java
+package example.application;
+
+import com.indexnine.eventlistener.handler.LogEventHandler;
+import com.indexnine.eventlistener.model.EventSource;
+import org.springframework.stereotype.Component;
+import org.web3j.protocol.core.methods.response.Log;
+
+@Component
+public class CustomEventHandler implements LogEventHandler {
+    @Override
+    public boolean supports(Log log) {
+        return "0x1234567890123456789012345678901234567890"
+                .equalsIgnoreCase(log.getAddress());
+    }
+
+    @Override
+    public HandlingResult handle(Log log, EventSource source) {
+        // Decode the expected ABI, persist or publish the event idempotently.
+        // This example reacts to every log from the selected contract.
+        System.out.println(source + ": " + log.getData());
+        return HandlingResult.HANDLED;
+    }
+}
+```
+
+`supports` can inspect the address, topics and data; anonymous events with no
+topics are supported too. All matching handlers run (Spring `@Order` is
+respected), not just the first one. Unknown logs are ignored with DEBUG logging,
+not stored automatically. The built-in handler and ERC-20 services live under
+`com.indexnine.eventlistener.handler.erc20`; controllers, models, DTOs,
+repositories and the ABI mapper retain their existing packages. Its schema and
+query response remain ERC-20 specific. It does not claim ERC-721 logs that
+share the Transfer/Approval signature but have a different indexed layout.
+
+Handlers must be thread-safe and idempotent: live delivery and RPC replay can
+overlap. Return `HANDLED` after successfully processing a log, or
+`ALREADY_HANDLED` for a duplicate. Throw on decoding/persistence failures;
+failed RPC batches do not advance the checkpoint and can be retried. Handler
+exceptions stop that dispatch; already executed handlers may receive the same
+log again. WebSocket processing failures are logged.
+
+Handlers are discovered **at application startup**, not hot-loaded at runtime.
+A new handler package must be component-scanned or imported. A handler module
+distributed as another dependency can declare its own Spring Boot
+`AutoConfiguration.imports` entry and expose its handlers as beans.
+
+For another Spring Boot application, install/publish this artifact and add:
+
+```xml
+<dependency>
+    <groupId>com.indexnine</groupId>
+    <artifactId>java-event-listener</artifactId>
+    <version>0.1.0</version>
+</dependency>
+```
+
+`EventListenerAutoConfiguration` registers the listener, built-in ERC-20
+handler, entities and repositories without requiring a component scan of the
+library. The consuming application still supplies its datasource/RPC settings
+and custom handler beans. Configure properties in the consuming application's
+configuration; do not rely on the library's `application.yml` being selected:
+
+```yaml
+ethereum:
+  rpc-url: ${ETHEREUM_RPC_URL}
+  ws-url: ${ETHEREUM_WS_URL:}
+  contract-addresses: ${ETHEREUM_CONTRACT_ADDRESSES}
+  listener:
+    strategy: POLLING
+```
+
+If the consumer explicitly limits JPA scanning using `@EntityScan` or
+`@EnableJpaRepositories`, include the library's
+`com.indexnine.eventlistener.model` and `com.indexnine.eventlistener.repository`
+packages alongside its own packages.
+Flyway must include `classpath:db/migration` to create the built-in tables.
+
+Existing checkpoints are preserved on upgrade. Adding a handler does not
+automatically replay previously processed blocks: use the backfill endpoint to
+deliver historical logs to the new handler.
 
 ## API
 
 ### `GET /api/v1/events`
 
-List stored events, newest block first.
+List stored ERC-20 events, newest block first. Custom handlers own their
+persistence and query APIs.
 
 Query params (all optional): `eventType` (`TRANSFER` | `APPROVAL`),
 `source` (`WEBSOCKET` | `LIVE_POLL` | `STARTUP_SYNC` | `BACKFILL`),
@@ -190,8 +287,9 @@ curl "http://localhost:8080/api/v1/events?eventType=TRANSFER&page=0&size=50"
 
 ### `POST /api/v1/events/backfill`
 
-Fetches `Transfer`/`Approval` logs for a block range via `eth_getLogs` and
-stores any events not already in the DB. Ranges larger than
+Fetches all contract logs for a block range via `eth_getLogs` and dispatches
+them to all matching handlers. The built-in handler stores ERC-20 events not
+already in the DB. Ranges larger than
 `ETHEREUM_BACKFILL_MAX_RANGE` are chunked automatically.
 
 ```bash
@@ -207,6 +305,13 @@ Optionally override the contract address(es) for this call only:
 ```
 
 Response:
+
+The existing response field names are retained: `eventsSaved` counts successful
+handler invocations (`HANDLED`), `eventsAlreadyPresent` counts
+`ALREADY_HANDLED`, and `eventsSkippedUndecodable` counts logs without a matching
+handler (or non-log RPC entries). If several handlers match one log, the handler
+counts can exceed `logsFetched`. Unknown logs are not decoding errors; malformed
+logs claimed by a handler fail the request rather than being silently skipped.
 
 ```json
 {
@@ -227,11 +332,17 @@ Response:
   code generation and compiles the wrapper in
   `target/generated-sources/web3j`. No Solidity compiler is needed; the
   nonexistent `src/main/solidity-none` input is intentional.
+- Lombok is explicitly registered in the Maven compiler's
+  `annotationProcessorPaths`; generated getters, constructors and loggers require
+  annotation processing. Lombok 1.18.38 also supports compiling with JDK 24 while
+  targeting Java 21. JDK 21 remains the recommended Maven runtime (check
+  `mvn -version` and the IDE's Maven runner JDK); `java.version` controls the
+  compilation target, not the JDK running Maven.
 - The generated `ERC20` wrapper decodes Transfer and Approval logs.
   `Erc20EventMapper` maps its typed responses to the existing ERC-20 model.
-  The same mapping supplies topics for both WebSocket
-  and RPC filters, so there are no separate handwritten ABI definitions or
-  topic hashes. Approval's owner/spender map to fromAddress/toAddress.
+  `Erc20LogEventHandler` uses the mapper's ABI-derived topics only after log
+  reception; transport requests have address filters only. Approval's
+  owner/spender map to fromAddress/toAddress.
   Event types are strings derived from ABI event names, uppercased for
   compatibility with existing stored rows and API responses; no separate
   event-type enum is maintained. The `eventType` query parameter uses these
@@ -239,11 +350,11 @@ Response:
   Malformed known events fail explicitly instead of storing a zero value.
   ABI changes require rebuilding; arbitrary event storage is not supported
   by the ERC-20-specific schema.
-- `Erc20EventSyncOrchestrator` runs once on `ApplicationReadyEvent`, on a
+- `EventSyncOrchestrator` runs once on `ApplicationReadyEvent`, on a
   background thread (so the HTTP API is available immediately even during a
-  long catch-up). It drives the historical sync via `Erc20CatchUpService`,
-  then calls `Erc20EventListenerService.start()` to launch the configured strategy.
-- `Erc20EventListenerService` opens a native `eth_subscribe("logs", ...)`
+  long catch-up). It drives the historical sync via `CatchUpService`,
+  then calls `ContractEventListenerService.start()` to launch the configured strategy.
+- `ContractEventListenerService` opens a native `eth_subscribe("logs", ...)`
   WebSocket subscription (`WebSocketService.subscribe(...)` directly, not
   web3j's filter-based `ethLogFlowable`) — the node pushes matching logs
   over the open socket as they occur, with no `eth_newFilter` state on the
@@ -251,16 +362,16 @@ Response:
   connection/subscription failure it
   reconnects with exponential backoff (`ethereum.listener.reconnect.*`,
   capped at `max-delay-ms`), and after every successful (re)connect it runs
-  `Erc20CatchUpService` once more as a gap-fill, since a push subscription
+  `CatchUpService` once more as a gap-fill, since a push subscription
   only covers logs from the moment it's active onward.
-- `Erc20CatchUpService` is the shared "page forward from checkpoint to chain
+- `CatchUpService` is the shared "page forward from checkpoint to chain
   head in batches" loop, used both by the one-time startup sync and by the
   listener's gap-fill — so a large backlog is handled identically whichever
   one discovers it.
 - `SyncCheckpointService` is the single source of truth for "how far we've
   processed" — updated after every sync/gap-fill batch and after every
   pushed event.
-- `Erc20LogBatchProcessor` is the shared fetch→decode→persist step for one
+- `LogBatchProcessor` is the shared fetch-and-dispatch step for one
   block range, used by `POST /backfill`, the startup sync, and gap-fills
   alike, so they can't drift apart.
 - `Erc20EventPersistenceService.saveIfAbsent` is retried (`@Retryable`) on
@@ -269,10 +380,9 @@ Response:
 - `EthLogFetcher` wraps `eth_getLogs` and `eth_blockNumber` with the same
   retry/backoff pattern for transient RPC failures (timeouts, rate limits).
 - The live subscription, the startup sync, gap-fills, and the backfill path
-  all share the generated wrapper via `Erc20EventMapper` and the same persistence
-  path, so an event is represented identically regardless of how it was
-  discovered. The push notification's log shape
+  all use `LogEventDispatcher`, which invokes every matching `LogEventHandler`.
+  ERC-20 decoding and persistence are isolated in its handler package.
+  The push notification's log shape
   (`org.web3j.protocol.websocket.events.Log`) differs from the one
   `eth_getLogs` returns (`org.web3j.protocol.core.methods.response.Log`), so
-  `Erc20EventListenerService` adapts it before handing it to the shared
-  mapper.
+  `ContractEventListenerService` adapts it before handing it to the dispatcher.
