@@ -1,8 +1,8 @@
 package com.indexnine.eventlistener.controller;
 
 import com.indexnine.eventlistener.model.Erc20Event;
-import com.indexnine.eventlistener.service.Erc20EventBackfillService;
-import com.indexnine.eventlistener.service.Erc20EventQueryService;
+import com.indexnine.eventlistener.service.EventBackfillService;
+import com.indexnine.eventlistener.handler.erc20.Erc20EventQueryService;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.data.domain.PageImpl;
@@ -33,7 +33,7 @@ class Erc20EventControllerTest {
                 isNull(), isNull(), any(Pageable.class)))
                 .thenReturn(new PageImpl<>(List.of(event)));
         MockMvc mvc = MockMvcBuilders.standaloneSetup(new Erc20EventController(
-                queryService, mock(Erc20EventBackfillService.class))).build();
+                queryService, mock(EventBackfillService.class))).build();
 
         mvc.perform(get("/api/v1/events").param("eventType", eventType))
                 .andExpect(status().isOk())

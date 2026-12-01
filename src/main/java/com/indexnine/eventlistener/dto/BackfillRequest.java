@@ -21,7 +21,7 @@ public class BackfillRequest {
 
     /**
      * Optional contract addresses to backfill. Defaults to the addresses
-     * configured via ERC20_CONTRACT_ADDRESS when omitted.
+     * configured via ethereum.contract-addresses when omitted.
      */
     private List<String> contractAddresses;
 }

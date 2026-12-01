@@ -22,14 +22,14 @@ import java.util.concurrent.Executors;
 @Component
 @RequiredArgsConstructor
 @Slf4j
-public class Erc20EventSyncOrchestrator {
+public class EventSyncOrchestrator {
 
     private final EthereumProperties properties;
-    private final Erc20CatchUpService catchUpService;
-    private final Erc20EventListenerService listenerService;
+    private final CatchUpService catchUpService;
+    private final ContractEventListenerService listenerService;
 
     private final ExecutorService executor = Executors.newSingleThreadExecutor(r -> {
-        Thread t = new Thread(r, "erc20-sync-orchestrator");
+        Thread t = new Thread(r, "contract-sync-orchestrator");
         t.setDaemon(true);
         return t;
     });
@@ -48,7 +48,7 @@ public class Erc20EventSyncOrchestrator {
         try {
             List<String> addresses = properties.contractAddressList();
             if (addresses.isEmpty()) {
-                log.warn("ERC20_CONTRACT_ADDRESS is not configured; skipping historical catch-up");
+                log.warn("ethereum.contract-addresses is not configured; skipping historical catch-up");
             } else if (properties.getRpcUrl() == null || properties.getRpcUrl().isBlank()) {
                 log.warn("ETHEREUM_RPC_URL is not configured; skipping historical catch-up");
             } else {

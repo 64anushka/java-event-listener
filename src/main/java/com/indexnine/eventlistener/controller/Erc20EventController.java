@@ -5,8 +5,8 @@ import com.indexnine.eventlistener.dto.BackfillResponse;
 import com.indexnine.eventlistener.dto.EventResponse;
 import com.indexnine.eventlistener.dto.PageResponse;
 import com.indexnine.eventlistener.model.EventSource;
-import com.indexnine.eventlistener.service.Erc20EventBackfillService;
-import com.indexnine.eventlistener.service.Erc20EventQueryService;
+import com.indexnine.eventlistener.service.EventBackfillService;
+import com.indexnine.eventlistener.handler.erc20.Erc20EventQueryService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
@@ -26,7 +26,7 @@ import org.springframework.web.bind.annotation.RestController;
 public class Erc20EventController {
 
     private final Erc20EventQueryService queryService;
-    private final Erc20EventBackfillService backfillService;
+    private final EventBackfillService backfillService;
 
     @GetMapping
     public PageResponse<EventResponse> listEvents(

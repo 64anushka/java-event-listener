@@ -18,7 +18,7 @@ public class EthereumProperties {
     /** https:// JSON-RPC endpoint used for eth_getLogs / eth_blockNumber (sync, backfill, and gap-fill). */
     private String rpcUrl;
 
-    /** Comma-separated list of ERC-20 contract addresses to track. */
+    /** Comma-separated list of contract addresses whose logs are dispatched to handlers. */
     private String contractAddresses;
 
     /**

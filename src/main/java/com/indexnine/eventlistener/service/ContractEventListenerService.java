@@ -3,7 +3,6 @@ package com.indexnine.eventlistener.service;
 import com.indexnine.eventlistener.config.EthereumProperties;
 import com.indexnine.eventlistener.config.EventListenerStrategy;
 import com.indexnine.eventlistener.model.EventSource;
-import com.indexnine.eventlistener.web3.Erc20EventMapper;
 import io.reactivex.disposables.Disposable;
 import jakarta.annotation.PreDestroy;
 import lombok.RequiredArgsConstructor;
@@ -25,7 +24,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Listens for ERC-20 Transfer/Approval logs using the configured strategy:
+ * Listens for all logs from the configured contracts using the configured strategy:
  * a native WebSocket {@code eth_subscribe("logs", ...)} push subscription or
  * periodic RPC {@code eth_getLogs} polling.
  *
@@ -33,24 +32,23 @@ import java.util.concurrent.atomic.AtomicInteger;
  * failures and runs an RPC gap-fill after every successful reconnect. In
  * polling mode, periodically catches up from the stored block checkpoint.
  *
- * <p>Started explicitly by {@link Erc20EventSyncOrchestrator} once the
+ * <p>Started explicitly by {@link EventSyncOrchestrator} once the
  * startup historical catch-up (if any) has finished.
  */
 @Service
 @RequiredArgsConstructor
 @Slf4j
-public class Erc20EventListenerService {
+public class ContractEventListenerService {
 
     private final EthereumProperties properties;
-    private final Erc20EventMapper eventMapper;
-    private final Erc20EventPersistenceService persistenceService;
-    private final Erc20CatchUpService catchUpService;
+    private final LogEventDispatcher dispatcher;
+    private final CatchUpService catchUpService;
     private final SyncCheckpointService checkpointService;
     private final EthLogFetcher logFetcher;
 
     private final ScheduledExecutorService scheduler =
             Executors.newSingleThreadScheduledExecutor(r -> {
-                Thread t = new Thread(r, "erc20-listener-scheduler");
+                Thread t = new Thread(r, "contract-listener-scheduler");
                 t.setDaemon(true);
                 return t;
             });
@@ -63,6 +61,10 @@ public class Erc20EventListenerService {
     public void start() {
         if (!properties.getListener().isEnabled()) {
             log.info("Ethereum event listener is disabled (ethereum.listener.enabled=false)");
+            return;
+        }
+        if (properties.contractAddressList().isEmpty()) {
+            log.warn("ethereum.contract-addresses is not configured; live listener will not start");
             return;
         }
         if (properties.getListener().getStrategy() == EventListenerStrategy.POLLING) {
@@ -83,7 +85,7 @@ public class Erc20EventListenerService {
         }
         List<String> addresses = properties.contractAddressList();
         if (addresses.isEmpty()) {
-            log.warn("ERC20_CONTRACT_ADDRESS is not configured; live event polling will not start");
+            log.warn("ethereum.contract-addresses is not configured; live event polling will not start");
             return;
         }
         long intervalMs = properties.getListener().getPollingIntervalMs();
@@ -137,7 +139,7 @@ public class Erc20EventListenerService {
             this.subscription = sub;
             this.wsService = service;
             reconnectAttempts.set(0);
-            log.info("Subscribed to Transfer/Approval events for contract(s): {}",
+            log.info("Subscribed to all logs for contract(s): {}",
                     properties.contractAddressList());
 
             runGapFill(gapFillStart);
@@ -147,14 +149,13 @@ public class Erc20EventListenerService {
         }
     }
 
-    private Disposable subscribe(WebSocketService service) {
+    Disposable subscribe(WebSocketService service) {
         List<String> addresses = properties.contractAddressList();
 
         Map<String, Object> filterParams = new LinkedHashMap<>();
         if (!addresses.isEmpty()) {
             filterParams.put("address", addresses);
         }
-        filterParams.put("topics", List.of(eventMapper.supportedTopics()));
 
         Request<Object, EthSubscribe> subscribeRequest = new Request<>(
                 "eth_subscribe",
@@ -180,8 +181,7 @@ public class Erc20EventListenerService {
      * A push subscription only covers logs from the moment it's established
      * onward, so every (re)connect closes whatever gap exists since the last
      * processed block via a plain RPC catch-up. The subscription is already
-     * active by this point, so any overlap with it is harmless (de-duplicated
-     * by the unique constraint on transaction hash + log index).
+     * active by this point, so handlers must tolerate duplicate delivery.
      */
     private void runGapFill(Long startBlock) {
         List<String> addresses = properties.contractAddressList();
@@ -195,20 +195,16 @@ public class Erc20EventListenerService {
         }
     }
 
-    private void handleNotification(LogNotification notification) {
+    void handleNotification(LogNotification notification) {
         // The push notification carries org.web3j.protocol.websocket.events.Log — a
-        // slimmer type with raw String fields — not the core.methods.response.Log our
-        // generated wrapper expects, so adapt it first.
+        // slimmer type with raw String fields — not the core.methods.response.Log
+        // our handlers expect, so adapt it first.
         Log log = toCoreLog(notification.getParams().getResult());
         try {
-            eventMapper.map(log).ifPresent(event -> {
-                event.setSource(EventSource.WEBSOCKET);
-                boolean isNew = persistenceService.saveIfAbsent(event);
-                Erc20EventLogger.logReceived(event, EventSource.WEBSOCKET, isNew);
-                advanceCheckpoint(event.getBlockNumber());
-            });
+            dispatcher.dispatch(log, EventSource.WEBSOCKET);
+            advanceCheckpoint(log.getBlockNumber() != null ? log.getBlockNumber().longValue() : null);
         } catch (Exception e) {
-            Erc20EventListenerService.log.error("Failed to process incoming log {}", log, e);
+            ContractEventListenerService.log.error("Failed to process incoming log {}", log, e);
         }
     }
 
