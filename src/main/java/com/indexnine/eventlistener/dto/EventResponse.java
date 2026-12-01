@@ -2,7 +2,6 @@ package com.indexnine.eventlistener.dto;
 
 import com.indexnine.eventlistener.model.Erc20Event;
 import com.indexnine.eventlistener.model.EventSource;
-import com.indexnine.eventlistener.model.EventType;
 import lombok.Builder;
 import lombok.Value;
 
@@ -14,7 +13,7 @@ import java.time.Instant;
 public class EventResponse {
 
     Long id;
-    EventType eventType;
+    String eventType;
     String contractAddress;
     String fromAddress;
     String toAddress;

@@ -15,9 +15,8 @@ import java.util.Optional;
  * {@code ethereum.sync.batch-size} block batches via {@code eth_getLogs}.
  *
  * <p>Shared by {@link Erc20EventSyncOrchestrator} (the one-time startup
- * catch-up) and {@link Erc20EventListenerService} (the gap-fill run on every
- * WebSocket connect/reconnect), so a large backlog is handled identically
- * however it's discovered.
+ * catch-up) and {@link Erc20EventListenerService} (live polling or WebSocket
+ * gap-fill), so a backlog is handled identically however it's discovered.
  */
 @Service
 @RequiredArgsConstructor

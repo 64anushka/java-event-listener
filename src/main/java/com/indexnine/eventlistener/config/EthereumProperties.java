@@ -44,8 +44,10 @@ public class EthereumProperties {
     @Getter
     @Setter
     public static class Listener {
-        /** Master switch for the startup historical sync and the live WebSocket subscription. */
+        /** Master switch for the startup historical sync and configured live listener. */
         private boolean enabled = true;
+        private EventListenerStrategy strategy = EventListenerStrategy.WEBSOCKET;
+        private long pollingIntervalMs = 5000;
         private Reconnect reconnect = new Reconnect();
 
         @Getter

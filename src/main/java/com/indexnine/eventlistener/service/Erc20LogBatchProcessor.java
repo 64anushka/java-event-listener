@@ -2,10 +2,8 @@ package com.indexnine.eventlistener.service;
 
 import com.indexnine.eventlistener.model.Erc20Event;
 import com.indexnine.eventlistener.model.EventSource;
-import com.indexnine.eventlistener.web3.Erc20EventDecoder;
-import com.indexnine.eventlistener.web3.Erc20Events;
+import com.indexnine.eventlistener.web3.Erc20EventMapper;
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.web3j.protocol.core.DefaultBlockParameter;
 import org.web3j.protocol.core.methods.request.EthFilter;
@@ -20,17 +18,15 @@ import java.util.Optional;
  * Fetches logs for a single block range via {@code eth_getLogs}, decodes the
  * ERC-20 Transfer/Approval entries and persists the ones not already stored.
  * Shared by the on-demand backfill API, the startup historical sync, and live
- * polling — the {@link EventSource} argument records which of those a given
- * call came from, since that's the only thing distinguishing them (all three
- * fetch over plain RPC; there's no WebSocket path anymore).
+ * polling. The {@link EventSource} argument records which path discovered
+ * the events; WebSocket notifications use the same mapper directly.
  */
 @Service
 @RequiredArgsConstructor
-@Slf4j
 public class Erc20LogBatchProcessor {
 
     private final EthLogFetcher logFetcher;
-    private final Erc20EventDecoder decoder;
+    private final Erc20EventMapper eventMapper;
     private final Erc20EventPersistenceService persistenceService;
 
     public record Result(long logsFetched, long eventsSaved, long eventsAlreadyPresent, long eventsSkippedUndecodable) {
@@ -41,7 +37,7 @@ public class Erc20LogBatchProcessor {
                 DefaultBlockParameter.valueOf(BigInteger.valueOf(fromBlock)),
                 DefaultBlockParameter.valueOf(BigInteger.valueOf(toBlock)),
                 addresses);
-        filter.addOptionalTopics(Erc20Events.TRANSFER_TOPIC, Erc20Events.APPROVAL_TOPIC);
+        filter.addOptionalTopics(eventMapper.supportedTopics().toArray(String[]::new));
 
         List<EthLog.LogResult> results = logFetcher.fetchLogs(filter);
 
@@ -55,13 +51,13 @@ public class Erc20LogBatchProcessor {
                 skipped++;
                 continue;
             }
-            Optional<Erc20Event> decoded = decoder.decode(logEntry);
-            if (decoded.isEmpty()) {
+            Optional<Erc20Event> mapped = eventMapper.map(logEntry);
+            if (mapped.isEmpty()) {
                 skipped++;
                 continue;
             }
 
-            Erc20Event event = decoded.get();
+            Erc20Event event = mapped.get();
             event.setSource(source);
 
             boolean isNew = persistenceService.saveIfAbsent(event);

@@ -33,9 +33,8 @@ public class Erc20Event {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
-    @Enumerated(EnumType.STRING)
     @Column(name = "event_type", nullable = false, length = 20)
-    private EventType eventType;
+    private String eventType;
 
     @Column(name = "contract_address", nullable = false, length = 42)
     private String contractAddress;

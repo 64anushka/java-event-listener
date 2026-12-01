@@ -16,8 +16,8 @@ import java.util.concurrent.Executors;
 /**
  * On startup, catches up on any blocks missed since the last run (or from
  * {@code ETHEREUM_START_BLOCK} on a first run) by paging through
- * {@code eth_getLogs} in small batches, then starts the live WebSocket
- * subscription so it can close any remaining gap itself before going live.
+ * {@code eth_getLogs} in small batches, then starts the configured live
+ * listener strategy.
  */
 @Component
 @RequiredArgsConstructor
@@ -59,7 +59,7 @@ public class Erc20EventSyncOrchestrator {
                         .isPresent();
                 if (!caughtUp) {
                     log.info("No stored checkpoint and no ETHEREUM_START_BLOCK configured; " +
-                            "the live subscription will start from whatever is current when it connects");
+                            "the live listener will start from the current chain head");
                 }
             }
         } catch (Exception e) {

@@ -1,9 +1,9 @@
 package com.indexnine.eventlistener.service;
 
 import com.indexnine.eventlistener.config.EthereumProperties;
+import com.indexnine.eventlistener.config.EventListenerStrategy;
 import com.indexnine.eventlistener.model.EventSource;
-import com.indexnine.eventlistener.web3.Erc20EventDecoder;
-import com.indexnine.eventlistener.web3.Erc20Events;
+import com.indexnine.eventlistener.web3.Erc20EventMapper;
 import io.reactivex.disposables.Disposable;
 import jakarta.annotation.PreDestroy;
 import lombok.RequiredArgsConstructor;
@@ -25,18 +25,13 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Subscribes to ERC-20 Transfer/Approval logs via a native WebSocket
- * {@code eth_subscribe("logs", ...)} push subscription and persists them as
- * they arrive. Unlike a filter-based subscription ({@code eth_newFilter} +
- * {@code eth_getFilterChanges} polling, web3j's {@code ethLogFlowable}),
- * there's no server-side filter state that can be silently dropped between
- * messages — the node pushes matching logs directly over the open socket.
+ * Listens for ERC-20 Transfer/Approval logs using the configured strategy:
+ * a native WebSocket {@code eth_subscribe("logs", ...)} push subscription or
+ * periodic RPC {@code eth_getLogs} polling.
  *
- * <p>Reconnects with exponential backoff on any connection/subscription
- * failure, and runs an RPC gap-fill catch-up (via {@link Erc20CatchUpService})
- * immediately after every successful (re)connect, since a push subscription
- * only delivers logs from the moment it's established onward — it can't
- * retroactively cover whatever happened while disconnected.
+ * <p>In WebSocket mode, reconnects with exponential backoff after connection
+ * failures and runs an RPC gap-fill after every successful reconnect. In
+ * polling mode, periodically catches up from the stored block checkpoint.
  *
  * <p>Started explicitly by {@link Erc20EventSyncOrchestrator} once the
  * startup historical catch-up (if any) has finished.
@@ -47,14 +42,15 @@ import java.util.concurrent.atomic.AtomicInteger;
 public class Erc20EventListenerService {
 
     private final EthereumProperties properties;
-    private final Erc20EventDecoder decoder;
+    private final Erc20EventMapper eventMapper;
     private final Erc20EventPersistenceService persistenceService;
     private final Erc20CatchUpService catchUpService;
     private final SyncCheckpointService checkpointService;
+    private final EthLogFetcher logFetcher;
 
     private final ScheduledExecutorService scheduler =
             Executors.newSingleThreadScheduledExecutor(r -> {
-                Thread t = new Thread(r, "erc20-listener-reconnect");
+                Thread t = new Thread(r, "erc20-listener-scheduler");
                 t.setDaemon(true);
                 return t;
             });
@@ -69,11 +65,48 @@ public class Erc20EventListenerService {
             log.info("Ethereum event listener is disabled (ethereum.listener.enabled=false)");
             return;
         }
+        if (properties.getListener().getStrategy() == EventListenerStrategy.POLLING) {
+            startPolling();
+            return;
+        }
         if (properties.getWsUrl() == null || properties.getWsUrl().isBlank()) {
             log.warn("ETHEREUM_WS_URL is not configured; live event subscription will not start");
             return;
         }
         connect();
+    }
+
+    private void startPolling() {
+        if (properties.getRpcUrl() == null || properties.getRpcUrl().isBlank()) {
+            log.warn("ETHEREUM_RPC_URL is not configured; live event polling will not start");
+            return;
+        }
+        List<String> addresses = properties.contractAddressList();
+        if (addresses.isEmpty()) {
+            log.warn("ERC20_CONTRACT_ADDRESS is not configured; live event polling will not start");
+            return;
+        }
+        long intervalMs = properties.getListener().getPollingIntervalMs();
+        if (intervalMs <= 0) {
+            log.error("ethereum.listener.polling-interval-ms must be greater than zero; live event polling will not start");
+            return;
+        }
+        log.info("Starting live RPC event polling every {} ms", intervalMs);
+        scheduler.scheduleWithFixedDelay(this::pollLiveEvents, 0, intervalMs, TimeUnit.MILLISECONDS);
+    }
+
+    void pollLiveEvents() {
+        List<String> addresses = properties.contractAddressList();
+        try {
+            if (checkpointService.getLastProcessedBlock().isEmpty() && properties.getStartBlock() == null) {
+                long latest = logFetcher.fetchLatestBlockNumber();
+                checkpointService.advance(latest);
+                log.info("No checkpoint or start block configured; live polling begins after block {}", latest);
+            }
+            catchUpService.catchUpToLatest(addresses, properties.getStartBlock(), EventSource.LIVE_POLL);
+        } catch (Exception e) {
+            log.error("Live RPC polling failed; it will retry on the next interval", e);
+        }
     }
 
     private synchronized void connect() {
@@ -121,7 +154,7 @@ public class Erc20EventListenerService {
         if (!addresses.isEmpty()) {
             filterParams.put("address", addresses);
         }
-        filterParams.put("topics", List.of(List.of(Erc20Events.TRANSFER_TOPIC, Erc20Events.APPROVAL_TOPIC)));
+        filterParams.put("topics", List.of(eventMapper.supportedTopics()));
 
         Request<Object, EthSubscribe> subscribeRequest = new Request<>(
                 "eth_subscribe",
@@ -165,10 +198,10 @@ public class Erc20EventListenerService {
     private void handleNotification(LogNotification notification) {
         // The push notification carries org.web3j.protocol.websocket.events.Log — a
         // slimmer type with raw String fields — not the core.methods.response.Log our
-        // decoder expects, so adapt it first.
+        // generated wrapper expects, so adapt it first.
         Log log = toCoreLog(notification.getParams().getResult());
         try {
-            decoder.decode(log).ifPresent(event -> {
+            eventMapper.map(log).ifPresent(event -> {
                 event.setSource(EventSource.WEBSOCKET);
                 boolean isNew = persistenceService.saveIfAbsent(event);
                 Erc20EventLogger.logReceived(event, EventSource.WEBSOCKET, isNew);
